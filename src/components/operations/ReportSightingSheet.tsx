@@ -119,7 +119,7 @@ const ReportSightingSheet = ({
       postSightingReport({ base_url, token, payload }),
     onSuccess: () => {
       // refreshes the details screen (sightings list + map)
-      queryClient.invalidateQueries({ queryKey: ['watch-list'] });
+      queryClient.invalidateQueries({ queryKey: ['watch-lists'] });
       onClose();
       Alert.alert(
         'Sighting reported',

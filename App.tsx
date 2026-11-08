@@ -13,6 +13,8 @@ console.log(
   Config.MAPBOX_TOKEN?.length,
 );
 
+console.log("BASE_URL in app:", Config.BASE_URL, useAppStore.getState().base_url);
+
 const queryClient = new QueryClient();
 
 Mapbox.setAccessToken(useAppStore.getState().mapbox_token);
