@@ -24,6 +24,8 @@ import type { Operation, OperationArea } from '../../types/OperationType';
 import Mapbox from '@rnmapbox/maps';
 import type { LngLat } from '../../../util/geo';
 import type { TripRoute } from '../../../util/useRouteToOperation';
+import { latestSightingId } from '../../../util/getWatchListEntry';
+import type { Sighting } from '../../../util/getWatchListEntry';
 
 /* ---------- shared staffing helpers (also used by OperationDetails) ---------- */
 
@@ -62,6 +64,10 @@ export const MINE_COLOR = '#7C3AED';
 /** The device's own position and the route from it. Distinct from staffing colors. */
 export const USER_COLOR = '#DB2777';
 
+/** Watch list sightings. Red, so it never reads as a staffing state. */
+export const SIGHTING_COLOR = '#DC2626';
+const SIGHTING_EARLIER = '#FCA5A5';
+
 const colorByState = [
   'match',
   ['get', 'state'],
@@ -74,6 +80,7 @@ const colorByState = [
 
 const isSelected = ['==', ['get', 'selected'], 1];
 const isMine = ['==', ['get', 'mine'], 1];
+const isLatest = ['==', ['get', 'latest'], 1];
 
 interface Props {
   operation: Operation;
@@ -90,6 +97,10 @@ interface Props {
   destination?: LngLat | null;
   /** one-line summary of the trip, e.g. "1.2 km, about 6 min by road" */
   tripLabel?: string | null;
+  /** sightings of the linked watch list entry */
+  sightings?: Sighting[];
+  selectedSightingId?: number | null;
+  onSelectSighting?: (id: number | null) => void;
   height?: number;
 }
 
@@ -103,6 +114,9 @@ const OperationMap = ({
   route = null,
   destination = null,
   tripLabel = null,
+  sightings = [],
+  selectedSightingId = null,
+  onSelectSighting,
   height = 300,
 }: Props) => {
   const mineKey = myAreaIds.join(',');
@@ -136,9 +150,26 @@ const OperationMap = ({
     }
   };
 
-  // opening zoom-in, and fly to an area when one is selected
+  // opening zoom-in, and fly to a sighting or an area when one is selected
   useEffect(() => {
     if (!ready) return;
+    const sighting = sightings.find(s => s.id === selectedSightingId);
+    if (
+      sighting &&
+      Number.isFinite(Number(sighting.longitude)) &&
+      Number.isFinite(Number(sighting.latitude))
+    ) {
+      cameraRef.current?.setCamera({
+        centerCoordinate: [
+          Number(sighting.longitude),
+          Number(sighting.latitude),
+        ],
+        zoomLevel: 18,
+        animationDuration: 700,
+        animationMode: 'flyTo',
+      });
+      return;
+    }
     const area = areas.find(a => a.id === selectedAreaId);
     if (area) {
       cameraRef.current?.setCamera({
@@ -151,7 +182,7 @@ const OperationMap = ({
     }
     fitAll(firstFit.current ? 1400 : 700);
     firstFit.current = false;
-  }, [ready, selectedAreaId]);
+  }, [ready, selectedAreaId, selectedSightingId]);
 
   const borderShape = useMemo<Feature<Polygon> | null>(
     () =>
@@ -220,6 +251,35 @@ const OperationMap = ({
         })),
     }),
     [areas, selectedAreaId, mineKey],
+  );
+
+  // one point per sighting; the most recent one is drawn solid
+  const latestId = useMemo(() => latestSightingId(sightings), [sightings]);
+
+  const sightingShape = useMemo<FeatureCollection<Point>>(
+    () => ({
+      type: 'FeatureCollection',
+      features: sightings
+        .filter(
+          s =>
+            Number.isFinite(Number(s.longitude)) &&
+            Number.isFinite(Number(s.latitude)),
+        )
+        .map(s => ({
+          type: 'Feature' as const,
+          id: s.id,
+          properties: {
+            id: s.id,
+            latest: s.id === latestId ? 1 : 0,
+            selected: s.id === selectedSightingId ? 1 : 0,
+          },
+          geometry: {
+            type: 'Point' as const,
+            coordinates: [Number(s.longitude), Number(s.latitude)],
+          },
+        })),
+    }),
+    [sightings, latestId, selectedSightingId],
   );
 
   const routeShape = useMemo<Feature<LineString> | null>(
@@ -414,6 +474,50 @@ const OperationMap = ({
           </ShapeSource>
         )}
 
+        {/* watch list sightings (below the area pins) */}
+        {sightingShape.features.length > 0 && (
+          <ShapeSource
+            id="opSightings"
+            shape={sightingShape}
+            hitbox={{ width: 36, height: 36 }}
+            onPress={e => {
+              const id = e.features?.[0]?.properties?.id;
+              if (id !== undefined && id !== null) {
+                onSelectSighting?.(Number(id));
+              }
+            }}
+          >
+            <CircleLayer
+              id="opSightingHalo"
+              filter={isSelected as never}
+              style={{
+                circleRadius: 20,
+                circleColor: SIGHTING_COLOR,
+                circleOpacity: 0.3,
+              }}
+            />
+            <CircleLayer
+              id="opSightingDot"
+              style={{
+                circleRadius: ['case', isSelected, 11, 8] as never,
+                circleColor: [
+                  'case',
+                  isLatest,
+                  SIGHTING_COLOR,
+                  SIGHTING_EARLIER,
+                ] as never,
+                circleStrokeColor: [
+                  'case',
+                  isLatest,
+                  '#FFFFFF',
+                  SIGHTING_COLOR,
+                ] as never,
+                circleStrokeWidth: 2,
+              }}
+            />
+          </ShapeSource>
+        )}
+
         {/* tappable pins: halo, dot, staffing count, name */}
         <ShapeSource
           id="opPins"
@@ -515,7 +619,7 @@ const OperationMap = ({
       {/* legend */}
       <Enter
         index={2}
-        className="absolute bottom-3 left-3 flex-row items-center rounded-full bg-white/90 px-3 py-1.5 dark:bg-slate-800/90"
+        className="absolute bottom-3 left-3 max-w-[85%] flex-row flex-wrap items-center rounded-2xl bg-white/90 px-3 py-1.5 dark:bg-slate-800/90"
       >
         {(['full', 'partial', 'empty'] as AreaState[]).map(s => (
           <View key={s} className="mr-3 flex-row items-center">
@@ -540,7 +644,7 @@ const OperationMap = ({
           </View>
         )}
         {myAreaIds.length > 0 && (
-          <View className="mr-1 flex-row items-center">
+          <View className="mr-3 flex-row items-center">
             <View
               className="mr-1.5 h-2.5 w-2.5 rounded-full"
               style={{ backgroundColor: MINE_COLOR }}
@@ -550,12 +654,38 @@ const OperationMap = ({
             </Text>
           </View>
         )}
+        {sightings.length > 0 && (
+          <>
+            <View className="mr-3 flex-row items-center">
+              <View
+                className="mr-1.5 h-2.5 w-2.5 rounded-full"
+                style={{ backgroundColor: SIGHTING_COLOR }}
+              />
+              <Text className="text-[11px] font-medium text-gray-700 dark:text-gray-200">
+                Latest sighting
+              </Text>
+            </View>
+            <View className="mr-1 flex-row items-center">
+              <View
+                className="mr-1.5 h-2.5 w-2.5 rounded-full border"
+                style={{
+                  backgroundColor: SIGHTING_EARLIER,
+                  borderColor: SIGHTING_COLOR,
+                }}
+              />
+              <Text className="text-[11px] font-medium text-gray-700 dark:text-gray-200">
+                Earlier
+              </Text>
+            </View>
+          </>
+        )}
       </Enter>
 
       {/* show the whole operation again */}
       <Enter index={3} className="absolute right-3 top-3">
         <Pressable
           onPress={() => {
+            // clears any selected area or sighting, then refits
             onSelectArea(null);
             fitAll(700);
           }}

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -21,6 +21,8 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import useAppStore from '../../../store/useAppStore';
 import { getOperationDetails } from '../../../util/getOperationDetails';
+import { getWatchListEntry } from '../../../util/getWatchListEntry';
+import type { WatchListEntry } from '../../../util/getWatchListEntry';
 import {
   formatEventDate,
   countdownLabel,
@@ -35,6 +37,7 @@ import OperationMap, {
   STATE_COLORS,
   STATE_LABELS,
 } from '../maps/OperationMap';
+import WatchListCard from '../operations/WatchListCard';
 import type { OperationArea } from '../../types/OperationType';
 import type { RootStackParamList } from '../../Navigation';
 import { useUserLocation } from '../../../util/useUserLocation';
@@ -231,6 +234,9 @@ const OperationDetails = () => {
   const scrollRef = useRef<ScrollView>(null);
   const mapY = useRef(0);
   const [selectedAreaId, setSelectedAreaId] = useState<number | null>(null);
+  const [selectedSightingId, setSelectedSightingId] = useState<number | null>(
+    null,
+  );
 
   const {
     data: op,
@@ -243,6 +249,25 @@ const OperationDetails = () => {
       getOperationDetails({ base_url, token, operation_id: params.id }),
     enabled: !!token,
   });
+
+  // the watch list entry linked to this operation, with its sightings.
+  // (These hooks stay above the early returns below.)
+  const watchListId =
+    (op as unknown as { watch_list_id?: number | null } | undefined)
+      ?.watch_list_id ?? null;
+
+  const { data: watchList, isLoading: watchListLoading } =
+    useQuery<WatchListEntry>({
+      queryKey: ['watchList', watchListId],
+      queryFn: () =>
+        getWatchListEntry({
+          base_url,
+          token,
+          watch_list_id: watchListId as number,
+        }),
+      enabled: !!token && watchListId != null,
+    });
+  const sightings = useMemo(() => watchList?.sightings ?? [], [watchList]);
 
   const goBack = () => navigation.goBack();
 
@@ -341,17 +366,33 @@ const OperationDetails = () => {
       Number(myAreaIds.includes(b.id)) - Number(myAreaIds.includes(a.id)),
   );
 
+  // an area and a sighting are never selected at the same time
   const pickArea = (id: number | null) => {
+    setSelectedSightingId(null);
     setSelectedAreaId(prev => (id !== null && prev === id ? null : id));
   };
 
-  const pickFromList = (id: number) => {
-    pickArea(id);
+  const pickSighting = (id: number | null) => {
+    if (id !== null) setSelectedAreaId(null);
+    setSelectedSightingId(prev => (id !== null && prev === id ? null : id));
+  };
+
+  const scrollToMap = () => {
     // bring the map into view so the camera move is visible
     scrollRef.current?.scrollTo({
       y: Math.max(mapY.current - 12, 0),
       animated: true,
     });
+  };
+
+  const pickFromList = (id: number) => {
+    pickArea(id);
+    scrollToMap();
+  };
+
+  const pickSightingFromList = (id: number) => {
+    pickSighting(id);
+    scrollToMap();
   };
 
   return (
@@ -485,11 +526,29 @@ const OperationDetails = () => {
           route={atOperation ? null : route}
           destination={destination}
           tripLabel={tripLabel}
+          sightings={sightings}
+          selectedSightingId={selectedSightingId}
+          onSelectSighting={pickSighting}
         />
       </Enter>
 
+      {/* watch list: details and sightings */}
+      {watchListId != null && (
+        <Enter
+          index={5}
+          className="mt-4 rounded-2xl border border-gray-100 bg-white p-4 dark:border-slate-700 dark:bg-slate-800"
+        >
+          <WatchListCard
+            watchList={watchList}
+            loading={watchListLoading}
+            selectedSightingId={selectedSightingId}
+            onSelectSighting={pickSightingFromList}
+          />
+        </Enter>
+      )}
+
       {/* areas */}
-      <Enter index={5}>
+      <Enter index={6}>
         <View className="mb-1 mt-6 flex-row items-center justify-between">
           <Text className="text-lg font-bold text-gray-900 dark:text-white">
             Areas
@@ -508,7 +567,7 @@ const OperationDetails = () => {
       ) : null}
 
       {areas.length === 0 ? (
-        <Enter index={6}>
+        <Enter index={7}>
           <View className="mt-3 items-center rounded-2xl bg-white p-6 dark:bg-slate-800">
             <Icon name="map" size={28} tone="muted" />
             <Text className="mt-2 text-sm text-gray-500 dark:text-gray-400">
@@ -519,7 +578,7 @@ const OperationDetails = () => {
       ) : (
         <View className="mt-2">
           {orderedAreas.map((a, i) => (
-            <Enter key={a.id} index={6 + i}>
+            <Enter key={a.id} index={7 + i}>
               <AreaRow
                 area={a}
                 selected={a.id === selectedAreaId}
